@@ -1,0 +1,166 @@
+---
+title: "aggregated_data"
+output: html_document
+params:
+  input_file: "/Users/aep65/Documents/R Development/Cryopreservation Package/example_aggregate_data.xlsx"
+  utils_path: "/Users/aep65/Documents/R Development/lab_utils.R"
+  saveOutput: TRUE
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+dir.create("aggregate_output/", showWarnings = FALSE)
+```
+
+### `r format(Sys.time(), '%c')` // aggregate sperm motility analysis
+
+```{r loading, echo=FALSE, message=FALSE, fig.width=10, fig.height=7, fig.align="center", warning=FALSE}
+
+library(Hmisc)
+
+# load standard utils
+
+source(params$utils_path) # this should come with every new Rmd
+
+# input
+
+source("~/Documents/YZPC Clients ƒ/Cryopreservation/RMD development/restructure.R")
+
+input <- post
+input$thawDate <- as.Date(input$thawDate)
+
+```
+
+```{r demo, echo=FALSE, message=FALSE, fig.width=10, fig.height=7, fig.align="center", warning=FALSE}
+
+totalObs <- nrow(input)
+compObs <- sum(complete.cases(input))
+
+demographic <- c(totalObs, compObs)
+demoNames <- c("Total Observations", "Complete Observations")
+demoFrame <- data.frame(demoNames, demographic)
+reactable(demoFrame,
+          columns = list(
+            demoNames = colDef(show = TRUE, name = "Type"),
+            demographic = colDef(show = TRUE, name = "n")
+            )
+          )
+
+```
+
+```{r topline_recovery, echo=FALSE, message=FALSE, fig.width=6, fig.height=4, fig.align="center", warning=FALSE}
+
+viability <- ggplot(input,
+       aes(x = thawDate, y = viable, color = storageTime))+
+  geom_point(position = jitter)+
+  scale_color_viridis() # or use option = "magma"
+
+viability
+
+```
+
+```{r post_individual_R^2, echo=FALSE, message=FALSE, fig.width=10, fig.height=7, fig.align="center", warning=FALSE}
+
+predictors <- c("maleAge", "storageTime", "active", "pctActive", "speedActive", "straightness")
+
+r_squared <- lapply(predictors, function(var) {
+  formula <- as.formula(paste("viable ~", var))
+  model <- lm(formula, data = input)
+  summary(model)$r.squared
+})
+
+names(r_squared) <- predictors
+
+rSquMat <- data.frame(
+  predictor = predictors,
+  r_squared = scales::number(unlist(r_squared), accuracy = 0.001)
+)
+
+# pull out p-values, n, coeff?
+
+```
+
+```{r matrix plot, echo=FALSE, message=FALSE, fig.width=10, fig.height=7, fig.align="center", warning=FALSE}
+
+# this is necessary for the R^2 overlay
+
+plotSquMat <- rSquMat %>% rename(YCol = predictor)
+
+# lapply to get matrix of R^2 values
+
+plotMat <- input %>%
+  
+  # use this to exclude any variables to not plot
+  
+  gather(YCol, YValue,
+         -viable,
+         -desc,
+         -UID,
+         -thawDate,
+         -tracks,
+         -speedAll,
+         -version) %>%
+  ggplot(aes(y = viable, x = YValue))+
+  geom_point()+
+  geom_smooth(method='lm')+
+  geom_text(data = plotSquMat,
+            aes(x = -Inf, y = Inf,
+                label = paste0("R² = ", r_squared)),
+            hjust = -0.1, vjust = 1.5,
+            inherit.aes = FALSE
+                )+
+  ylim(-10,50)+
+  facet_wrap(YCol~., scales = "free_x")
+
+prettyNames <- c("Male Age", "Storage Time", "Active Tracks", "% Active", "Active Speed", "Straightness")
+rDisp <- scales::number(unlist(r_squared), accuracy = 0.001)
+names(rDisp) <- NULL
+
+dispMat <- data.frame(prettyNames, rDisp)
+dispTable <- reactable(dispMat,
+            columns = list(
+            prettyNames = colDef(show = TRUE, name = "Parameter"),
+            rDisp = colDef(show = TRUE, name = "R²")
+            ),
+            defaultSorted = list(rDisp = "desc")
+)
+
+plotMat
+dispTable
+
+```
+
+### Pre- vs. Post-freezing
+
+```{r pre_post plot, echo=FALSE, message=FALSE, fig.width=10, fig.height=6, fig.align="center", warning=FALSE}
+
+source("~/Documents/YZPC Clients ƒ/Cryopreservation/RMD development/pre_post.R")
+
+beforeafter
+
+```
+
+### Multiple linear regression model
+
+```{r multiple_regression, echo=FALSE, message=FALSE, fig.width=10, fig.height=7, fig.align="center", warning=FALSE}
+
+# multivariable linear regression
+
+multi <- lm(viable ~ maleAge + pctActive + speedActive + active + straightness, data = input)
+summary(multi)
+
+```
+
+```{r output, echo=FALSE, message=FALSE, fig.width=10, fig.height=7, fig.align="center", warning=FALSE, eval = params$saveOutput}
+
+  ggsave(
+  paste0("aggregate_output/", "corelation_matrix.pdf"),
+  plot = plotMat
+  )
+  
+  ggsave(
+  paste0("aggregate_output/", "viability_hist.pdf"),
+  plot = viability
+)
+
+```

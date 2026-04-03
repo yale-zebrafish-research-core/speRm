@@ -1,0 +1,283 @@
+---
+title: "speRm"
+output: html_document
+params:
+  input_file: "/Users/aep65/Documents/R Development/Cryopreservation Package/example_video.MP4"
+  utils_path: "/Users/aep65/Documents/R Development/lab_utils.R"
+  freezer: FALSE
+  saveOutput: TRUE
+---
+
+```{r setup, include=FALSE}
+
+knitr::opts_chunk$set(echo = TRUE)
+dir.create("output/", showWarnings = FALSE)
+source(params$utils_path) # this should come with every new Rmd
+
+library(readr)
+library(knitr)
+library(cowplot) # maybe deprecate this eventually in favor of patchwork
+library(trackdem) # tracking package
+library(colorRamps) # matlab colormap is here
+library(magick)
+library(av)
+
+```
+
+### `r format(Sys.time(), '%c')` // single video sperm motility analysis
+
+```{r track, echo=FALSE, message=FALSE, fig.width=12, fig.height=6, fig.align="center", warning=FALSE, include=FALSE}
+
+# need to generate images from MP4
+# open file, save 50 frames as RGB .PNG
+
+frames <- av_video_images(params$input_file, 
+                          destdir = "images",
+                          format = "png",
+                          fps = NULL,
+                          trim = "start_frame=0:end_frame=50"
+                          )
+
+# load images and track
+
+dir <- "images"
+allFullImages <- loadImages (dirPictures=dir,nImages=1:50)
+allFullImages
+
+## detect background
+stillBack <- createBackground(allFullImages,method="mean")
+
+## subtract background
+allImages <- subtractBackground(bg=stillBack)
+
+## identify moving particles
+partIden <- identifyParticles(sbg=allImages,
+                              pixelRange=c(20,50), # particle size range effectively
+                              autoThres=FALSE,threshold=-0.08) # visual threshold
+
+summary(partIden)
+```
+
+```{r trajectories, echo=FALSE, message=FALSE, fig.width=12, fig.height=6, fig.align="center", warning=FALSE, include=FALSE}
+
+records <- trackParticles(partIden,L=40,R=3) # tweak L value to adjust connectivity
+z <- 2 # presence
+
+summary(records,incThres=z)$N # population count
+# summary(records,incThres=z)$particles[,"Size"] # body size distribution
+# summary(records,incThres=z)$particles[,"Total movement"] # movement distribution
+```
+
+```{r initial_plotting, echo=FALSE, message=FALSE, fig.width=12, fig.height=6, fig.align="center", warning=FALSE}
+
+# reshape into nice matrix
+
+x <- records$trackRecord[,,1]  # particles × frames
+y <- records$trackRecord[,,2]
+
+tracks_long <- data.frame(
+  track = rep(1:nrow(x), times = ncol(x)),
+  frame = rep(1:ncol(x), each = nrow(x)),
+  x_coord = as.vector(x),
+  y_coord = as.vector(y)
+) %>%
+  filter(!is.na(x_coord) & !is.na(y_coord)) %>%
+  arrange(track, frame)
+
+# derived parameters
+
+tracks_extended <- tracks_long %>%
+  group_by(track) %>%
+  mutate(
+    step = sqrt((x_coord - lag(x_coord))^2 + (y_coord - lag(y_coord))^2),
+    velocity = step * 0.01515 * 25  # pixels → µm/sec
+  ) %>%
+  summarise(
+    mean_velocity = mean(step, na.rm = TRUE) * 0.01515 * 25,
+    total_distance = sum(step, na.rm = TRUE) * 0.01515,
+    straightness = sqrt((last(x_coord) - first(x_coord))^2 + 
+                       (last(y_coord) - first(y_coord))^2) / sum(step, na.rm = TRUE),
+    efficiency = (((last(x_coord) - first(x_coord))^2 + (last(y_coord) - first(y_coord))^2)) /
+                 (sum(!is.na(step)) * mean(step^2, na.rm = TRUE)),
+    n_frames = n()
+  )
+
+# set activity definition here, use combination of velocity and total distance
+
+tracks_extended$active <- tracks_extended$total_distance > 0.75 & tracks_extended$mean_velocity >0.5
+
+# merge derived parameters into x y coordinate data.frame
+
+derivedMat <- merge(tracks_extended, tracks_long, by.x = "track", by.y = "track")
+
+# basic plots (velocity) 
+# these should be iterated/sliced (distance, velocity, straightness)
+
+arrowPlot<- ggplot(derivedMat, aes(x = x_coord, y = y_coord, group = track, color = mean_velocity)) +
+  geom_path(arrow = arrow(type = "closed", angle = 30, length = unit(0.05, "inches")))+
+  scale_colour_gradientn(colours = matlab.like(10))+
+  theme_bw()
+
+arrowed <- arrowPlot + theme(
+  #legend.position = "none",
+  panel.grid.major = element_blank(),
+  panel.grid.minor = element_blank(),
+  panel.border = element_blank(),
+  axis.ticks = element_blank(),
+  axis.title = element_blank(),
+  axis.text = element_blank()
+         )+
+  coord_equal()
+
+# active traces plot (this should stand alone)
+
+activePlot <- ggplot(derivedMat, aes(x = x_coord, y = y_coord, group = track, color = active)) +
+  geom_path(arrow = arrow(type = "closed", angle = 30, length = unit(0.05, "inches")))+
+  theme_bw()
+
+activePlotFinal <- activePlot + theme(
+  #legend.position = "none",
+  panel.grid.major = element_blank(),
+  panel.grid.minor = element_blank(),
+  panel.border = element_blank(),
+  axis.ticks = element_blank(),
+  axis.title = element_blank(),
+  axis.text = element_blank()
+         )+
+  coord_equal()
+
+arrowed # call arrow plot
+activePlotFinal # call arrow plot
+
+```
+
+```{r histogram_plotting, echo=FALSE, message=FALSE, fig.width=12, fig.height=6, fig.align="center", warning=FALSE}
+
+# demographic info
+
+tracks_cropped <- tracks_extended[complete.cases(tracks_extended), ] # drop incomplete cases?
+
+tracks <- nrow(tracks_cropped)
+activeCt <- sum(tracks_cropped$active)
+pctActive <- activeCt/tracks
+
+# velocity central tendency
+
+avgAll <- mean(tracks_cropped$mean_velocity)
+avgActive <- mean(tracks_cropped$mean_velocity[tracks_cropped$active == TRUE])
+lineAll <- avgAll
+lineActive <- avgActive
+
+# distance central tendency
+
+avgAllDist <- mean(tracks_cropped$total_distance)
+avgActiveDist <- mean(tracks_cropped$total_distance[tracks_cropped$active == TRUE])
+lineAllDist <- avgAllDist
+lineActiveDist <- avgActiveDist
+
+pctActive <- scales::percent(pctActive, accuracy = 0.1)
+avgAll <- scales::number(avgAll, accuracy = 0.001, suffix = " µm/sec")
+avgActive <- scales::number(avgActive, accuracy = 0.001, suffix = " µm/sec")
+avgStraight <- scales::number(mean(tracks_cropped$straightness), accuracy = 0.00001)
+
+# plot histogram
+
+f1 <- ggplot(tracks_cropped, aes(x = tracks_cropped$mean_velocity))+
+  geom_histogram()+
+  xlim(c(0, 6))
+
+```
+
+```{r scatter, echo=FALSE, message=FALSE, fig.width=2, fig.height=6, fig.align="center", warning=FALSE}
+
+jitter <- position_jitter(width = 0.2, height = 0)
+
+f2 <- ggplot(tracks_cropped, aes(x = 1, y = tracks_cropped$mean_velocity))+
+  geom_point(aes(color = tracks_cropped$active), position = jitter)+
+  geom_hline(yintercept=lineAll, linetype=2, size=1)+
+  geom_hline(yintercept=lineActive, linetype=1, size=1, color = "orange")
+
+f3 <- f2+theme(
+  panel.grid.major = element_blank(),
+  panel.grid.minor = element_blank(),
+  axis.text.x = element_blank(),
+  legend.position = "none"
+)
+
+f5 <- ggplot(tracks_cropped, aes(x = 1, y = tracks_cropped$total_distance))+
+  geom_point(aes(color = tracks_cropped$active), position = jitter)+
+  geom_hline(yintercept=lineAllDist, linetype=2, size=1)+
+  geom_hline(yintercept=lineActiveDist, linetype=1, size=1, color = "orange")
+
+f6 <- f5+theme(
+  panel.grid.major = element_blank(),
+  panel.grid.minor = element_blank(),
+  axis.text.x = element_blank(),
+  legend.position = "none"
+)
+
+```
+
+```{r unified, echo=FALSE, message=FALSE, fig.width=12, fig.height=6, fig.align="center", warning=FALSE}
+
+# bring all plots together
+
+# parse file
+
+targetFile <- params$input_file
+fileStr <- substr(params$input_file, 1, nchar(params$input_file)-4)
+fileTree <- strsplit(fileStr, split = "/", fixed = FALSE)
+fileStr <- tail(fileTree[[1]], n=1)
+
+freezerBin <- params$freezer
+
+# table with parameters
+
+outputParams <- c(tracks, activeCt, pctActive, avgAll, avgActive, avgStraight, targetFile, freezerBin)
+outputTitles <- c("Particles", "Active Particles", "% Active", "Mean Particle Velocity (All, µm/sec)", "Mean Particle Velocity (Active, µm/sec)", "Straightness", "Target File", "Unfrozen?")
+paramDisplay <- data.frame(outputTitles, outputParams)
+
+paramTable <- reactable(paramDisplay,
+          columns = list(
+            outputTitles = colDef(show = TRUE, name = "Parameter"),
+            outputParams = colDef(show = TRUE, name = "Value")
+            )
+          )
+
+# here we add some annotations to the histogram plot
+
+f4 <- f1+
+  annotate("text", x = 6, y=Inf, vjust = 2, label = paste0("Particles: ", tracks), hjust = "right", fontface = "bold")+
+  annotate("text", x = 6, y=Inf, vjust = 4, label = paste0("% Active: ", pctActive), hjust = "right", fontface = "bold")+
+  annotate("text", x = 6, y=Inf, vjust = 6, label = paste0("vAll: ", avgAll), hjust = "right", fontface = "bold")+
+  annotate("text", x = 6, y=Inf, vjust = 8, label = paste0("vActive: ", avgActive), hjust = "right", fontface = "bold")
+
+velocityPlot <- plot_grid(f4, f3, f6, ncol = 3, rel_widths = c(7, 1, 1))
+
+velocityPlot # call histogram plus scatter plot
+
+```
+
+```{r output, echo=FALSE, message=FALSE, fig.width=10, fig.height=7, fig.align="center", warning=FALSE, eval = params$saveOutput}
+
+if(params$freezer == TRUE){
+  prefix <- c("post_")
+} else{
+  prefix <- c("pre_")
+}
+
+ggsave(
+  paste0("output/", prefix, fileStr, "_vel_hist_scatter.pdf"),
+  plot = velocityPlot
+)
+
+ggsave(
+  paste0("output/", prefix, fileStr, "_active_traces.pdf"),
+  plot = activePlotFinal
+)
+
+paramTable # call table
+
+# single line output of excel file?
+
+```
